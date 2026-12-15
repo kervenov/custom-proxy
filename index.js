@@ -62,6 +62,38 @@ function incyRemark(line) {
     }
 }
 
+/* INCY reads TLS-hello fragmentation per server only from its own link
+   params (fragmentPackets / fragmentLength / fragmentInterval). The panel
+   writes Happ's single "fragment=<length>,<interval>,<packets>"; add
+   INCY's three params with the same values right before the "#" (the
+   original param stays, nothing else is touched). vless/trojan only.
+   Any problem -> the line is returned unchanged. */
+function incyFragment(line) {
+    try {
+        if (!/^(vless|trojan):\/\//i.test(line)) return line;
+        const hash = line.indexOf("#");
+        const head = hash < 0 ? line : line.slice(0, hash);
+        const tail = hash < 0 ? "" : line.slice(hash);
+        const q = head.indexOf("?");
+        if (q < 0) return line;
+        const params = new URLSearchParams(head.slice(q + 1));
+        const frag = params.get("fragment");
+        if (!frag || params.has("fragmentPackets")) return line;
+        const parts = frag.split(",").map((s) => s.trim());
+        if (parts.length !== 3 || parts.some((s) => !s)) return line;
+        const [length, interval, packets] = parts;
+        return head +
+            "&fragmentPackets=" + encodeURIComponent(packets) +
+            "&fragmentLength=" + encodeURIComponent(length) +
+            "&fragmentInterval=" + encodeURIComponent(interval) +
+            tail;
+    } catch (err) {
+        return line;
+    }
+}
+
+const incyLine = (line) => incyFragment(incyRemark(line));
+
 /* UA blacklist + BLOCK_RESPONSE REMOVED — moved into the Marzban
    panel so the gatekeeping happens in ONE place. The panel's
    subscription router now 403s the same set of clients (browsers,
@@ -393,8 +425,8 @@ app.get("/sub/:data", async (req, res) => {
             "#proxy-ping-mode: keepalive",
             "#subscription-ping-onopen-enabled: 1",
             "#subscription-auto-update-open-enable: 1",
-            ...(isIncy ? configs.map(incyRemark) : configs),
-            ...(isIncy ? staticConfigs.map(incyRemark) : staticConfigs),
+            ...(isIncy ? configs.map(incyLine) : configs),
+            ...(isIncy ? staticConfigs.map(incyLine) : staticConfigs),
         ].join("\n");
 
         const encoded = Buffer.from(output).toString("base64");
