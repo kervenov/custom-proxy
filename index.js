@@ -62,12 +62,15 @@ function incyRemark(line) {
     }
 }
 
-/* INCY reads TLS-hello fragmentation per server only from its own link
-   params (fragmentPackets / fragmentLength / fragmentInterval). The panel
-   writes Happ's single "fragment=<length>,<interval>,<packets>"; add
-   INCY's three params with the same values right before the "#" (the
-   original param stays, nothing else is touched). vless/trojan only.
-   Any problem -> the line is returned unchanged. */
+/* TLS-hello fragmentation for INCY. INCY ignores Happ's
+   "fragment=<length>,<interval>,<packets>" that the panel writes, but it
+   hands a link's "fm" (xray finalmask, URL-encoded JSON) straight to its
+   xray core. Happ itself turns the panel's fragment= into exactly this fm
+   (a Happ-exported link carries
+   fm={"tcp":[{"settings":{"delay":..,"length":..,"packets":..},"type":"fragment"}]}
+   and works in INCY). So add the same fm right before the "#"; the
+   original param stays, nothing else is touched. vless/trojan only, never
+   when the link already has an fm. Any problem -> line unchanged. */
 function incyFragment(line) {
     try {
         if (!/^(vless|trojan):\/\//i.test(line)) return line;
@@ -78,15 +81,12 @@ function incyFragment(line) {
         if (q < 0) return line;
         const params = new URLSearchParams(head.slice(q + 1));
         const frag = params.get("fragment");
-        if (!frag || params.has("fragmentPackets")) return line;
+        if (!frag || params.has("fm")) return line;
         const parts = frag.split(",").map((s) => s.trim());
-        if (parts.length !== 3 || parts.some((s) => !s)) return line;
+        if (parts.length !== 3 || !parts.every((s) => /^[0-9A-Za-z-]+$/.test(s))) return line;
         const [length, interval, packets] = parts;
-        return head +
-            "&fragmentPackets=" + encodeURIComponent(packets) +
-            "&fragmentLength=" + encodeURIComponent(length) +
-            "&fragmentInterval=" + encodeURIComponent(interval) +
-            tail;
+        const fm = { tcp: [{ settings: { delay: interval, length: length, packets: packets }, type: "fragment" }] };
+        return head + "&fm=" + encodeURIComponent(JSON.stringify(fm)) + tail;
     } catch (err) {
         return line;
     }
