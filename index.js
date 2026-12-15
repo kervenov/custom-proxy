@@ -24,6 +24,44 @@ const STATIC_CONFIGS_PATH = process.env.STATIC_CONFIGS_PATH || CFG.static_config
 const DOMAIN_CONFIG = CFG.domains || {};
 const DEFAULT_CONFIG = CFG.default || { providerId: "", backup: "" };
 
+/* ================================
+   1b) INCY client (plan #2) — used ONLY when the User-Agent starts
+   with "INCY/". Happ and every other client get exactly the same
+   response as before.
+=================================== */
+const INCY_UA = /^INCY\//i;
+// "⚜️ Iɴᴄʏ Sᴛᴏʀᴇ ⚜️" (same style as the Happ title)
+const INCY_TITLE_LINE = "#profile-title: base64:4pqc77iPIEnJtOG0hMqPIFPhtJvhtI/KgOG0hyDimpzvuI8=";
+// Config names say "Hᴀᴘᴘ Sᴛᴏʀᴇ"; INCY users see "Iɴᴄʏ Sᴛᴏʀᴇ".
+const HAPP_NAME = "H\u1D00\u1D18\u1D18";   // Hᴀᴘᴘ
+const INCY_NAME = "I\u0274\u1D04\u028F";   // Iɴᴄʏ
+const HAPP_NAME_ENC = encodeURIComponent(HAPP_NAME);
+const INCY_NAME_ENC = encodeURIComponent(INCY_NAME);
+
+/* Swap the name only inside the config's remark: the part after "#"
+   (percent-encoded by the panel, or plain), or the "ps" field of a
+   vmess link. Any problem -> the line is returned unchanged. */
+function incyRemark(line) {
+    try {
+        if (/^vmess:\/\//i.test(line)) {
+            const obj = JSON.parse(Buffer.from(line.slice(8), "base64").toString("utf8"));
+            if (obj && typeof obj.ps === "string" && obj.ps.includes(HAPP_NAME)) {
+                obj.ps = obj.ps.split(HAPP_NAME).join(INCY_NAME);
+                return "vmess://" + Buffer.from(JSON.stringify(obj)).toString("base64");
+            }
+            return line;
+        }
+        const i = line.indexOf("#");
+        if (i < 0) return line;
+        const remark = line.slice(i + 1)
+            .split(HAPP_NAME_ENC).join(INCY_NAME_ENC)
+            .split(HAPP_NAME).join(INCY_NAME);
+        return line.slice(0, i + 1) + remark;
+    } catch (err) {
+        return line;
+    }
+}
+
 /* UA blacklist + BLOCK_RESPONSE REMOVED — moved into the Marzban
    panel so the gatekeeping happens in ONE place. The panel's
    subscription router now 403s the same set of clients (browsers,
@@ -245,6 +283,7 @@ app.get("/sub/:data", async (req, res) => {
     const proxyHost = host;
 
     const realUrl = `${UPSTREAM_URL}${req.params.data}`;
+    const isIncy = INCY_UA.test(req.headers["user-agent"] || "");
 
     try {
         /* Forward HWID/device fingerprint headers + the REAL
@@ -325,8 +364,15 @@ app.get("/sub/:data", async (req, res) => {
         res.set("subscription-auto-update-open-enable", "1");
         res.set("subscription-ping-onopen-enabled", "1");
         res.set("proxy-ping-mode", "keepalive");
+        if (isIncy) {
+            // INCY reads traffic / expiry ONLY from this HTTP header
+            // (the "#subscription-userinfo" body line is Happ-only).
+            res.set("subscription-userinfo",
+                `upload=${upload};download=${download};total=${total};expire=${expire}`);
+        }
 
         const output = [
+            isIncy ? INCY_TITLE_LINE :
             "#profile-title: base64:4pqc77iPIEjhtIDhtJjhtJggU+G0m+G0j8qA4bSHIOKanO+4jw==",
             "#profile-update-interval: 1",
             "#support-url: https://t.me/CybeR_CollectivE",
@@ -347,8 +393,8 @@ app.get("/sub/:data", async (req, res) => {
             "#proxy-ping-mode: keepalive",
             "#subscription-ping-onopen-enabled: 1",
             "#subscription-auto-update-open-enable: 1",
-            ...configs,
-            ...staticConfigs,
+            ...(isIncy ? configs.map(incyRemark) : configs),
+            ...(isIncy ? staticConfigs.map(incyRemark) : staticConfigs),
         ].join("\n");
 
         const encoded = Buffer.from(output).toString("base64");
